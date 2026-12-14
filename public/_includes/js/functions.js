@@ -210,54 +210,27 @@ function invokeEldritchTruth() {
   socket.emit('broadcastAudio', '/honk.ogg');
 }
 
-/* functie om de duration toch wel werkend te krijgen - oftewel een broadcast CLEAREN na ingestelde tijd.*/
+/* Called when a broadcast takes over this screen. A broadcast with a duration is ended by the server
+   (index.js): it sends bcreset to every screen when the time is up. So all that's left here is stopping
+   the previous broadcast's repeating sound, and a pending local reset (resetScreenAfter). */
 function clearBroadcast(duration) {
-  console.log('clear in :' + duration);
-
   /* reset soundLoopTimer zodat er geen geluiden spelen na een reset */
   clearTimeout(loopSoundTimer);
   loopSoundCounter = 1;
 
-  if (duration != "" && duration != null) {
+  clearTimeout(clearIsActive);
+  clearIsActive = undefined;
+}
 
-    /* timer? Gebruik die mooie timer en DAN resetten we de broadcast.*/
-    if (clearIsActive != undefined && duration > 0) {
-      console.log('clear == active');
-      clearTimeout(clearIsActive);
-      clearIsActive = setTimeout(function () {
-        socket.emit('broadcastSend', bcreset);
-        clearIsActive = undefined;
-      }, duration);
-
-    } else if (clearIsActive != undefined && duration == 0) {
-      console.log('clear == nullified');
-      clearTimeout(clearIsActive);
-      clearIsActive = undefined;
-    } else if (undefined && duration == 0) {
-
-      /* niks doen. */
-
-    } else {
-      clearIsActive = setTimeout(function () {
-        socket.emit('broadcastSend', bcreset);
-        clearIsActive = undefined;
-      }, duration);
-    }
-
-  } else {
-
-    if (duration === 0) {
-      clearTimeout(clearIsActive);
-      clearIsActive = undefined;
-    } else {
-      /* geen timer? Gewoon resetten. */
-      socket.emit('broadcastSend', bcreset);
-      clearTimeout(clearIsActive);
-      clearIsActive = undefined;
-    }
-
-  }
-
+/* Puts only this screen back on standby after a while, without the server or the other screens: used by
+   the 404 page, which shows when a broadcast's page couldn't be loaded here. */
+function resetScreenAfter(duration) {
+  clearTimeout(clearIsActive);
+  clearIsActive = setTimeout(function () {
+    clearIsActive = undefined;
+    /* a copy: broadCast() changes the object it gets (priority 99 becomes 1) */
+    broadCast(Object.assign({}, bcreset));
+  }, duration);
 }
 
 function generateAudioPlayer(audiofile, repeatcount) {

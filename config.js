@@ -11,6 +11,7 @@ SYSTEM_SETTINGS = {
   voiceEnabled: true,
   ICDateEnabled: true,
   yearOffset: 0, //Used when ICDateEnabled is False, if you want to +/- the year
+  controlRequiresLogin: true, /* broadcasts, alert level, portal/canopy, reset and PA only from a logged-in admin panel. false switches the check off. */
 }
 
 /* Settings for defaults that appear on screen. For example, the default security level */
