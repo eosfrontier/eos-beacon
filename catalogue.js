@@ -41,12 +41,16 @@ function pageExists(file) {
   return true;
 }
 
-/* The clip an alert page plays, from its generateAudioPlayer('clip', 'repeat') call. */
+/* The clip an alert page plays, from its generateAudioPlayer('clip', 'repeat') call. Calls inside a
+   comment don't count: bcdefault.html has its twobeep commented out, so Standby plays nothing. */
 function soundFor(file) {
   const page = pagePath(file);
   if (page === null) return null;
   try {
-    const html = fs.readFileSync(page, 'utf8');
+    const html = fs.readFileSync(page, 'utf8')
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '');
     const match = html.match(/generateAudioPlayer\(\s*['"]([^'"]+)['"]\s*(?:,\s*['"]?(\d+)['"]?)?/);
     if (match) return { sound: match[1], repeat: match[2] ? Number(match[2]) : 1 };
   } catch (err) {
