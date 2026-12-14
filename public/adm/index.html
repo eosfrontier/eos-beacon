@@ -161,13 +161,31 @@
   $("#keypad_login").submit(function(e) {
       e.preventDefault();
       var keycode = $('#writekeys').html();
-      console.log(keycode);
 
       socket.emit('auth', keycode);
   });
 
+  /* The server only takes commands from a connection that logged in, and a reconnect is a new connection.
+     So once logged in (the cookies below), log in again by ourselves after every (re)connect. */
+  var silentLogin = false;
+  function loginAgain() {
+    const usercode = getCookie('usercode');
+    if (getCookie('auth') == 'TRUE' && usercode != '') {
+      silentLogin = true;
+      socket.emit('auth', usercode);
+    }
+  }
+  socket.on('connect', loginAgain);
+  if (socket.connected) loginAgain();
+
   /* possible answer from the server: authfalse means invalid login. */
   socket.on('authFalse', function(){
+    if (silentLogin) {
+      /* the stored code no longer works: back to the keypad. */
+      silentLogin = false;
+      logout();
+      return;
+    }
     attempts++;
     $('#cPanel-status').html("Incorrect pin entered. Strike "+attempts+".");
 
@@ -182,6 +200,11 @@
     setCookie('auth','TRUE','1');
     setCookie('usercode',keycode,'1');
     setCookie('rank',loginRank,'1');
+    if (silentLogin) {
+      /* logged in again after a reconnect: the panel is already open. */
+      silentLogin = false;
+      return;
+    }
     $('#cPanel').load('/adm/cpanel.html');
     navigate('/adm/adminPanel');
   });
@@ -211,16 +234,10 @@
       cpanelStatus(window[dynamicData['lastBC']]['title']);
     });
 
-    /* sets the title when a broadcast is sent by the server */
+    /* sets the title when a broadcast is sent by the server. (When a broadcast's duration is over, the
+       server sends the reset broadcast, which lands here too.) */
     socket.on('broadcastReceive', function(location){
       cpanelStatus(location['title']);
-
-      if(location['duration'] > 1) {
-        setTimeout(function(){
-          cpanelStatus(bcreset['title']);
-        },location['duration']);
-      }
-
     });
 
     /* on pageload: if the user is already logged in, load the adminpanel. */

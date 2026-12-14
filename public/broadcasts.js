@@ -74,7 +74,7 @@ var bctransmissionend = new broadcastObj("Incoming Transmission", "overlord/bctr
 var bclowpower = new broadcastObj("POWER SUPPLY WARNING", "overlord/bclowpower", 8, "0", "gray");
 var bcreactorcrit = new broadcastObj("Reactor Critical", "overlord/bcreactorcrit", 9, "0", "attack");
 var bchackattack = new broadcastObj("Security Breach", "overlord/bchackattack", 9, "0", "0");
-var bcmissionout = new broadcastObj("Strati.OS Mission Alert", "overlord/bcMissionout", 9, "0", "0");
+var bcmissionout = new broadcastObj("Strati.OS Mission Alert", "overlord/bcMissionOut", 9, "0", "0");
 
 
 /* Maati's Eos IT toolbox */

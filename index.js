@@ -5,41 +5,10 @@ const io = require('socket.io')(http);
 const fs = require('fs');
 const globalSettings = require('./config.js');
 const path = require('path');
+const catalogue = require('./catalogue.js');
 
 
 app.set('view engine', 'ejs');
-
-// 1. Create a function that handles the initialization
-async function initializeBroadcastSystem() {
-    try {
-        // 2. Fetch the data FIRST. This "blocks" the rest of this function.
-        const response = await fetch('/get-video-broadcasts');
-        const broadcasts = await response.json();
-
-        // 3. Register the variables globally
-        broadcasts.forEach(data => {
-            window[data.key] = new broadcastObj(
-                data.title, 
-                data.file, 
-                data.priority, 
-                data.duration, 
-                data.colorscheme
-            );
-        });
-
-        console.log("Initialization Complete: Variables registered.");
-
-        // 4. NOW call the function that handles 'lastBC'
-        // This is where you likely call syncAppState() or similar.
-        startAppLogic(); 
-
-    } catch (err) {
-        console.error("System failed to initialize:", err);
-    }
-}
-
-// Start the sequence as soon as the script loads
-initializeBroadcastSystem();
 
 // Defaults
 const port = process.env.PORT || globalSettings.sys.port;
@@ -75,46 +44,12 @@ app.use(express.static('_includes'));
 app.get('/', (req, res) =>
   res.sendFile('index.html', { root: __dirname + '/public/' })
 );
-app.get('/get-video-broadcasts', (req, res) => {
-    const directoryPath = path.join(__dirname, 'public', 'broadcasts', 'videos');
-    
-    fs.readdir(directoryPath, (err, files) => {
-        if (err) return res.status(500).json([]);
+/* The video broadcasts, for the browser code (functions.js) that turns them into broadcast objects. */
+app.get('/get-video-broadcasts', (req, res) => res.json(catalogue.videoBroadcasts()));
 
-        // Map files to a list of Promises so we can read them all at once
-        const promises = files
-            .filter(file => file.endsWith('.html'))
-            .map(file => {
-                return new Promise((resolve) => {
-                    const filePath = path.join(directoryPath, file);
-                    const key = file.replace('.html', '');
+/* Every broadcast with the sound its page plays, for clients that don't run broadcasts.js (such as the phone app). */
+app.get('/api/broadcasts', (req, res) => res.json(catalogue.allBroadcasts()));
 
-                    fs.readFile(filePath, 'utf8', (err, content) => {
-                        let title = "Untitled Broadcast";
-                        if (!err) {
-                            // Match content between <title> and </title>
-                            const match = content.match(/<title>(.*?)<\/title>/i);
-                            if (match && match[1]) title = match[1];
-                        }
-                        
-                        // Return the data object for this broadcast
-                        resolve({
-                            key: key,
-                            title: title,
-                            file: `videos/${key}`, // Matches your old manual path
-                            priority: 9,
-                            duration: "0",
-                            colorscheme: "0"
-                        });
-                    });
-                });
-            });
-
-        Promise.all(promises).then(broadcastData => {
-            res.json(broadcastData);
-        });
-    });
-}); 
 app.get('*', (req, res) =>
   res.sendFile('404.html', { root: __dirname + '/public/' })
 );
@@ -137,6 +72,7 @@ http.listen(port, () => {
     globalSettings.cfg.appname +
     ' INFORMATION & BROADCASTING SERVICES'
   );
+  catalogue.checkPages();
 });
 
 const sanitizeUserString = (str) =>
@@ -147,7 +83,79 @@ const syncConnectionCounter = () => {
   syncAppState();
 };
 
+/*
+  Commands (broadcasts, alert level, portal and canopy status, reset, audio and PA) are only accepted
+  from a connection that logged in with a code from config.js. The admin panel, and a screen with the
+  admin panel's login cookie (for its PA button), log in again by themselves after every (re)connect.
+  Setting SYSTEM_SETTINGS.controlRequiresLogin to false in config.js switches the check off.
+*/
+const controlRequiresLogin = globalSettings.sys.controlRequiresLogin !== false;
+
+const isLoggedIn = (socket, command) => {
+  if (!controlRequiresLogin || socket.data.rank > 0) return true;
+  console.log(`(!) refused '${command}': connection ${socket.id} is not logged in`);
+  return false;
+};
+
+/*
+  The active broadcast, by the same rule the screens follow (broadCast() in functions.js): a broadcast
+  takes over when its priority is at least the active one's, and priority 99 (bcreset) counts as 1
+  once it's shown. Lower broadcasts are dropped here, so every broadcastReceive is the new active one.
+  A broadcast with a duration ends on the server: when the time is up, it sends bcreset, once. (The
+  screens used to send that reset themselves, one per screen, and a newer broadcast didn't stop the
+  older one's timer, so lastBC could fall back to bcdefault under an active alert.)
+*/
+let activePriority = 1;
+let expiryTimer = null;
+
+const sendBroadcast = (input) => {
+  // Only the five broadcast fields are passed on, with the blanks filled in as broadCast() does.
+  const broadcast = {
+    title: input.title == null ? 'Untitled Broadcast' : String(input.title),
+    file: input.file,
+    priority: input.priority == null ? 1 : input.priority,
+    duration: input.duration == null ? '0' : input.duration,
+    colorscheme: input.colorscheme == null ? '0' : String(input.colorscheme),
+  };
+  const priority = Number(broadcast.priority);
+  const duration = Number(broadcast.duration);
+
+  if (!(priority > 0) || isNaN(duration) || !catalogue.pageExists(broadcast.file)) {
+    console.log(`[broadcast] refused => ${broadcast.title}: no page '${broadcast.file}', or a bad priority or duration`);
+    return;
+  }
+  if (priority < activePriority) {
+    console.log(`[broadcast] not shown => ${broadcast.title}: priority ${priority} is below the active ${activePriority}`);
+    return;
+  }
+
+  clearTimeout(expiryTimer);
+  expiryTimer = null;
+  activePriority = priority === 99 ? 1 : priority;
+  // lastBC is the page's name without its folder: 'hostiles/bchostileinside' -> 'bchostileinside'
+  applicationState.lastBC = broadcast.file.split('/').pop();
+  // (A timer of more than 2^31 ms, about 24 days, would fire at once: such a broadcast stays until cleared.)
+  if (duration > 0 && duration <= 2147483647) {
+    expiryTimer = setTimeout(() => {
+      expiryTimer = null;
+      console.log('=> broadcast duration is over: back to standby.');
+      sendBroadcast(catalogue.resetBroadcast());
+    }, duration);
+  }
+  syncAppState();
+
+  // Clients only get the broadcasts that take over. The page's sound (clip and repeat count) is added
+  // for clients that don't load the page, such as the phone app.
+  const sound = catalogue.soundFor(broadcast.file) || { sound: null, repeat: 0 };
+  io.emit('broadcastReceive', Object.assign(broadcast, sound));
+  console.log(`[broadcast] sent => ${broadcast.title}`);
+};
+
+/* Longest PA recording the server stores: about 8 minutes of opus. */
+const PA_MAX_BYTES = 2 * 1024 * 1024;
+
 io.on('connection', (socket) => {
+  socket.data.rank = 0;
   syncConnectionCounter();
   console.log(`\t[IO] ${applicationState.countClients} active client(s).`);
 
@@ -155,6 +163,7 @@ io.on('connection', (socket) => {
   setTimeout(() => socket.emit('startConfig', port, defaultAppName, defaultAppDescription, defaultAppTagline, defaultICDateEnabled, defaultYearOffset), 1000);
 
   socket.on('updateSecurity', (input) => {
+    if (!isLoggedIn(socket, 'updateSecurity') || typeof input !== 'string') return;
     const _str = sanitizeUserString(input);
     applicationState['alertLevel'] = _str;
     syncAppState();
@@ -162,6 +171,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on('updatePortalStatus', (input) => {
+    if (!isLoggedIn(socket, 'updatePortalStatus') || typeof input !== 'string') return;
     const _str = sanitizeUserString(input);
     applicationState['portalStatus'] = _str;
     syncAppState();
@@ -170,6 +180,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on('updateOrbStatus', (input) => {
+    if (!isLoggedIn(socket, 'updateOrbStatus') || typeof input !== 'string') return;
     const _str = sanitizeUserString(input);
     applicationState.orbStatus = _str;
     syncAppState();
@@ -179,6 +190,10 @@ io.on('connection', (socket) => {
 
   // FORCE RESET ::
   socket.on('forceReset', () => {
+    if (!isLoggedIn(socket, 'forceReset')) return;
+    clearTimeout(expiryTimer);
+    expiryTimer = null;
+    activePriority = 1;
     applicationState['lastBC'] = 'bcdefault';
     applicationState['alertLevel'] = defaultSecurityLevel;
     io.emit('F5');
@@ -188,25 +203,12 @@ io.on('connection', (socket) => {
   socket.on('requestDynamicData', () => syncConnectionCounter());
 
   socket.on('broadcastSend', (value) => {
-    // If value.file contains a slash, only take the part after the last one
-    // Otherwise, just use value.file as is
-    const cleanBCName = value.file.includes('/') 
-        ? value.file.split('/').pop() 
-        : value.file;
-
-    applicationState['lastBC'] = cleanBCName;
-
-    syncAppState();
-    io.emit('broadcastReceive', value);
-
-    if (value.duration > 1) {
-      setTimeout(() => {
-        applicationState.lastBC = 'bcdefault';
-        console.log('=> last-bc timer cleared.');
-      }, value.duration);
+    if (!isLoggedIn(socket, 'broadcastSend')) return;
+    if (!value || typeof value !== 'object' || typeof value.file !== 'string') {
+      console.log('(!) ignored a broadcast without a page');
+      return;
     }
-
-    console.log(`[broadcast] sent => ${value.title}`);
+    sendBroadcast(value);
   });
 
   socket.on('disconnect', () => {
@@ -214,27 +216,24 @@ io.on('connection', (socket) => {
     syncConnectionCounter();
   });
 
+  /* Logs this connection in (or out, with a wrong code). The code itself never goes to the log. */
   socket.on('auth', (keycode) => {
-    let checkLoginCode = 0;
-    let loginRank = 0;
+    const account = globalSettings.accounts.find((acc) => acc.logincode == keycode);
 
-    for (let i in globalSettings.accounts) {
-      if (globalSettings.accounts[i].logincode == keycode) {
-        checkLoginCode = 1;
-        loginRank = globalSettings.accounts[i].loginRank;
-      }
-    }
-
-    if (checkLoginCode == 1) {
-      console.log('(i) succesful auth using', keycode);
-      socket.emit('authTrue', keycode, loginRank);
+    if (account) {
+      socket.data.rank = Number(account.loginRank) || 0;
+      console.log(`(i) login with rank ${account.loginRank} (connection ${socket.id})`);
+      socket.emit('authTrue', keycode, account.loginRank);
     } else {
+      socket.data.rank = 0;
+      console.log(`(!) failed login (connection ${socket.id})`);
       socket.emit('authFalse');
     }
   });
 
   /* broadcast from adminpanel to index.js. Sends a "play this file!" request to every connected client. */
   socket.on('broadcastAudio', (audiofile) => {
+    if (!isLoggedIn(socket, 'broadcastAudio') || typeof audiofile !== 'string') return;
     console.log('[audio] => file: ' + audiofile);
     io.emit('playAudioFile', audiofile);
   });
@@ -250,6 +249,7 @@ io.on('connection', (socket) => {
 
       if (fs.existsSync('./public/sounds/audio-misc')) {
         fs.readdir('./public/sounds/audio-misc', (err, files) => {
+          if (err) return;
           files.forEach((file) => {
             miscAudio.push(file);
           });
@@ -259,51 +259,67 @@ io.on('connection', (socket) => {
     });
 
     var pa_name = null;
+    var pa_bytes = 0;
     var pa_folder = './public/sounds/audio-pa/';
 
-    socket.on('startPA', function () {
+    /* Removes PA recordings older than a minute. */
+    const cleanUpOldPA = () => {
       fs.readdir(pa_folder, function (err, files) {
-        var cleantime = new Date(new Date().getTime() - 60000);
         if (err) {
           console.log('PA cleanup readdir error: ' + err);
+          return;
         }
+        var cleantime = new Date(new Date().getTime() - 60000);
         files.forEach(function (file) {
-          if (file) {
-            var path = pa_folder + file;
-            fs.stat(path, function (err, stat) {
-              if (err) {
-                console.log('PA cleanup stat error: ' + err);
-              }
-              if (stat.ctime < cleantime) {
-                console.log('[PA] unlinking', path, stat.ctime, cleantime);
-                fs.unlink(path, function (err) {
-                  if (err) {
-                    console.log('PA cleanup unlink error: ' + err);
-                  }
-                });
-              }
-            });
-          }
+          var filePath = pa_folder + file;
+          fs.stat(filePath, function (err, stat) {
+            if (err) {
+              console.log('PA cleanup stat error: ' + err);
+              return;
+            }
+            if (stat.ctime < cleantime) {
+              console.log('[PA] unlinking', filePath, stat.ctime, cleantime);
+              fs.unlink(filePath, function (err) {
+                if (err) {
+                  console.log('PA cleanup unlink error: ' + err);
+                }
+              });
+            }
+          });
         });
       });
+    };
+
+    socket.on('startPA', function () {
+      if (!isLoggedIn(socket, 'startPA')) return;
+      try {
+        fs.mkdirSync(pa_folder, { recursive: true });
+      } catch (err) {
+        console.log('PA folder error: ' + err);
+        return;
+      }
+      cleanUpOldPA();
       pa_name =
         'PA-' +
         socket.id +
         '-' +
         new Date().toISOString().substring(11, 23).replace(/[:.]/g, '');
-
-      fs.mkdir(pa_folder, { recursive: true }, function (err) {
-        if (err) throw err;
-        fs.truncate(pa_folder + pa_name + '.opus', function (err) { });
-      });
+      pa_bytes = 0;
     });
     socket.on('uploadPA', function (data) {
-      // TODO: Force maximum length to stop the server from overflowing
+      if (!isLoggedIn(socket, 'uploadPA') || pa_name === null || !Buffer.isBuffer(data)) return;
+      if (pa_bytes + data.length > PA_MAX_BYTES) {
+        if (pa_bytes <= PA_MAX_BYTES) console.log('(!) PA recording too long, the rest is dropped: ' + pa_name);
+        pa_bytes = PA_MAX_BYTES + 1;
+        return;
+      }
+      pa_bytes += data.length;
       fs.appendFile(pa_folder + pa_name + '.opus', data, function (err) {
-        if (err) throw err;
+        if (err) console.log('PA write error: ' + err);
       });
     });
     socket.on('broadcastPA', function () {
+      if (!isLoggedIn(socket, 'broadcastPA') || pa_name === null) return;
       console.log('[audio] => PA: ' + pa_name);
       io.emit('playAudioFile', '/audio-pa/' + pa_name + '.opus');
     });

@@ -80,5 +80,7 @@ function getCookie(cname) {
 
 function logout() {
   setCookie('auth', 'false', '-1');
+  setCookie('usercode', '', '-1');
+  setCookie('rank', '', '-1');
   location.href = "/adm/index.html";
 }

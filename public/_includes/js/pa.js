@@ -22,6 +22,15 @@ const isAuthenticated = getCookie('auth');
 
 if (isAuthenticated) {
     $('#pa-broadcast-btn').removeClass('hidden');
+
+    /* The server only takes the PA from a connection that logged in: log this screen in with the admin
+       panel's stored code, now and after every reconnect. */
+    const paLogin = function () {
+        const usercode = getCookie('usercode');
+        if (usercode != '') socket.emit('auth', usercode);
+    };
+    socket.on('connect', paLogin);
+    if (socket.connected) paLogin();
 }
 
 if (isAuthenticated && navigator.mediaDevices) {
